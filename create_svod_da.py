@@ -23,6 +23,33 @@ def find_row_with_familiya(path, sheet_name=None, word='Фамилия', col=1):
     wb.close()
     return None
 
+def process_number(val):
+    if pd.isna(val):
+        return val  # Пустые ячейки пропускаем (если их надо ловить как ошибку, обрабатывайте отдельно)
+
+    # 1. Оставляем только цифры
+    digits = ''.join(filter(str.isdigit, str(val)))
+
+    # 2. Проверяем длину
+    # В РФ номера могут начинаться с 8 или +7 (11 цифр), либо с 9 (10 цифр)
+    if len(digits) == 11:
+        # Если начинается с 8 или 7, отрезаем первую цифру, оставляя 10
+        if digits[0] in ('7', '8'):
+            digits = digits[1:]
+        else:
+            return None  # Ошибка: 11 цифр, но первая не 7 и не 8
+
+    else:
+        return None  # Ошибка: не хватает цифр (или их слишком много)
+
+    # 3. Форматируем
+    return f"+7 ({digits[0:3]}) {digits[3:6]}-{digits[6:8]}-{digits[8:10]}"
+
+
+
+
+
+
 def create_svod_gak(data_folder:str, end_folder:str):
 
     t = time.localtime()
@@ -102,12 +129,15 @@ def create_svod_gak(data_folder:str, end_folder:str):
                     .str.strip()
                 )
 
+
+
             # 1. Ищем все незаполненные ячейки в указанных колонках
             # Заменяем пробелы на пустоту только для проверки, чтобы не мутировать сам temp_df
             # .isna() ловит NaN/None, а .str.strip() == '' ловит пустые строки и пробелы
             empty_mask = temp_df[cols_to_clean].isna() | \
                          temp_df[cols_to_clean].astype(str).apply(lambda x: x.str.strip() == '')
 
+            count_error = 0 # счетчик ошибок
             # 2. Проходимся по найденным проблемным ячейкам
             for row_idx, col_name in zip(*empty_mask.values.nonzero()):
                 actual_col_name = cols_to_clean[col_name]
@@ -121,29 +151,84 @@ def create_svod_gak(data_folder:str, end_folder:str):
 
                 # Формируем сообщение об ошибке
                 error_msg = f'Незаполненная ячейка в строке {excel_row} (колонка "{actual_col_name}")'
+                count_error += 1
 
                 # 3. Добавляем в общий DataFrame ошибок (используя ваш стиль)
                 temp_error_df = pd.DataFrame(columns=['Файл', 'Ошибка'], data=[[file, error_msg]])
                 error_df = pd.concat([error_df, temp_error_df], ignore_index=True)
 
+            if count_error != 0:
+                continue
+
+            # Приводим телефон к формату
+            processed_series = temp_df['Телефон'].apply(process_number)
+
+            # temp_df['Телефон'] = temp_df['Телефон'].apply(process_number)
+            mask_errors = processed_series.isna() & temp_df['Телефон'].notna()
+
+            for idx in temp_df.index[mask_errors]:
+                bad_value = temp_df.loc[idx, 'Телефон']
+                digits_count = len(''.join(filter(str.isdigit, str(bad_value))))
+
+                # Формируем ошибку в вашем стиле
+                if row_num == 1:
+                    error_msg = f'Строка {idx + 2}: некорректный телефон "{bad_value}" (найдено {digits_count} цифр, должно быть 11 цифр и начинаться на 7 или 8)'
+                else:
+                    error_msg = f'Строка {idx + row_num + 1}: некорректный телефон "{bad_value}" (найдено {digits_count} цифр, должно быть 11 цифр и начинаться на 7 или 8)'
+                count_error += 1
+                temp_error_df = pd.DataFrame(columns=['Файл', 'Ошибка'], data=[[name_file, error_msg]])
+                error_df = pd.concat([error_df, temp_error_df], ignore_index=True)
+
+            if count_error != 0:
+                continue
+
+            temp_df['Телефон'] = temp_df['Телефон'].apply(process_number)
+
+
+
+
 
             temp_df.insert(0,'Название файла',name_file)
             main_df = pd.concat([main_df,temp_df])
 
-    main_df.to_excel('data/res.xlsx')
+    # приводим номера телефонов к типу
+
+    svod_main_df = pd.pivot_table(main_df,index='Название файла',
+                                  values='Фамилия',
+                                  aggfunc='count',
+                                  margins_name='Итого',margins=True)
+
+    svod_main_df = svod_main_df.reset_index()
+
 
     svod__wb = write_df_aligment_to_excel(
-        {'Свод': main_df
+        {'Общий список': main_df,'Свод по количеству':svod_main_df
          }, write_index=False)
     svod__wb = del_sheet(svod__wb, ['Sheet', 'Sheet1', 'Для подсчета'])
     svod__wb.save(f'{end_folder}/Свод Члены ГЭК_{current_time}.xlsx')
 
 
     svod_error_wb = write_df_aligment_to_excel(
-        {'Ошибки': main_df
+        {'Ошибки': error_df
          }, write_index=False)
     svod_error_wb = del_sheet(svod_error_wb, ['Sheet', 'Sheet1', 'Для подсчета'])
     svod_error_wb.save(f'{end_folder}/Ошибки_{current_time}.xlsx')
+
+    path_svod = f'{end_folder}/По отдельности'
+    if not os.path.exists(path_svod):
+        os.makedirs(path_svod)
+
+    lst_org = main_df['Название файла'].unique()
+
+    for org in lst_org:
+        temp_otd_df = main_df[main_df['Название файла'] == org]
+
+        svod_temp_wb = write_df_aligment_to_excel(
+            {'Список': temp_otd_df}, write_index=False)
+        svod_temp_wb = del_sheet(svod_temp_wb, ['Sheet', 'Sheet1', 'Для подсчета'])
+        svod_temp_wb.save(f'{path_svod}/{org}.xlsx')
+
+
 
 
 
