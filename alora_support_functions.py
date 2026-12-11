@@ -3,6 +3,8 @@
 """
 
 import re
+import os
+import pandas as pd
 import openpyxl
 from openpyxl.utils.dataframe import dataframe_to_rows
 from openpyxl.styles import Alignment
@@ -241,3 +243,34 @@ def write_df_aligment_to_zero_column_b_excel(dct_df: dict, write_index: bool) ->
 
 
     return wb
+
+
+
+def merge_file(folder_data:str,error_df:pd.DataFrame,etalon_cols,name_file_column,skip_rows,drop_cols):
+    """
+    Для слияния файлов
+    :param folder_data:
+    :param error_df
+    :return:
+    """
+
+    main_cols = [name_file_column]
+    main_cols.extend(etalon_cols)
+    main_df = pd.DataFrame(columns=main_cols)
+
+    for file in os.listdir(folder_data):
+        if not file.startswith('~$') and file.endswith('.xlsx'):
+            print(file)
+            poo = file.split('.xlsx')[0]
+            temp_df = pd.read_excel(f'{folder_data}/{file}',skiprows=skip_rows)
+            if len(temp_df) == 0:
+                temp_error_df = pd.DataFrame(columns=['Файл', 'Ошибка'], data=[[file, 'Пустой файл']])
+                error_df = pd.concat([error_df, temp_error_df])
+                continue
+
+            temp_df = temp_df.drop(columns=drop_cols,errors='ignore')
+            temp_df.columns = etalon_cols
+            temp_df.insert(0,name_file_column,poo)
+            main_df = pd.concat([main_df,temp_df])
+
+    return main_df,error_df
